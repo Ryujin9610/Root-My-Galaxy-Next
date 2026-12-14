@@ -302,6 +302,8 @@ asm(
     "dirtyfrag_ko_14_6_1_start:\n.incbin \"ko/dirtyfrag-android14-6.1.ko\"\ndirtyfrag_ko_14_6_1_end:\n"
     ".global dirtyfrag_ko_15_6_6_start\n.global dirtyfrag_ko_15_6_6_end\n"
     "dirtyfrag_ko_15_6_6_start:\n.incbin \"ko/dirtyfrag-android15-6.6.ko\"\ndirtyfrag_ko_15_6_6_end:\n"
+    ".global dirtyfrag_ko_16_5_4_start\n.global dirtyfrag_ko_16_5_4_end\n"
+    "dirtyfrag_ko_16_5_4_start:\n.incbin \"ko/dirtyfrag-android16-5.4.ko\"\ndirtyfrag_ko_16_5_4_end:\n"
     ".global dirtyfrag_ko_16_6_12_start\n.global dirtyfrag_ko_16_6_12_end\n"
     "dirtyfrag_ko_16_6_12_start:\n.incbin \"ko/dirtyfrag-android16-6.12.ko\"\ndirtyfrag_ko_16_6_12_end:\n"
     ".global dirtyfrag_ko_17_6_18_start\n.global dirtyfrag_ko_17_6_18_end\n"
@@ -320,6 +322,7 @@ extern char dirtyfrag_ko_13_5_15_start[], dirtyfrag_ko_13_5_15_end[];
 extern char dirtyfrag_ko_14_5_15_start[], dirtyfrag_ko_14_5_15_end[];
 extern char dirtyfrag_ko_14_6_1_start[],  dirtyfrag_ko_14_6_1_end[];
 extern char dirtyfrag_ko_15_6_6_start[],  dirtyfrag_ko_15_6_6_end[];
+extern char dirtyfrag_ko_16_5_4_start[],  dirtyfrag_ko_16_5_4_end[];
 extern char dirtyfrag_ko_16_6_12_start[], dirtyfrag_ko_16_6_12_end[];
 extern char dirtyfrag_ko_17_6_18_start[], dirtyfrag_ko_17_6_18_end[];
 extern char splice_helper_start[], splice_helper_end[];
@@ -334,6 +337,7 @@ static const struct KoImage *select_ko_image(int andr, int major, int minor) {
         {14, 5, 15, dirtyfrag_ko_14_5_15_start, dirtyfrag_ko_14_5_15_end},
         {14, 6,  1, dirtyfrag_ko_14_6_1_start,  dirtyfrag_ko_14_6_1_end},
         {15, 6,  6, dirtyfrag_ko_15_6_6_start,  dirtyfrag_ko_15_6_6_end},
+        {16, 5,  4, dirtyfrag_ko_16_5_4_start,  dirtyfrag_ko_16_5_4_end},
         {16, 6, 12, dirtyfrag_ko_16_6_12_start, dirtyfrag_ko_16_6_12_end},
         {17, 6, 18, dirtyfrag_ko_17_6_18_start, dirtyfrag_ko_17_6_18_end},
     };
@@ -343,12 +347,20 @@ static const struct KoImage *select_ko_image(int andr, int major, int minor) {
         if (imgs[i].android_release == andr) return &imgs[i];
         if (!fb) fb = &imgs[i];
     }
+    /* A 5.4 image is target-specific; never route another 5.4 kernel to it. */
+    if (major == 5 && minor == 4) return NULL;
     return fb;
 }
 
 static int read_device_versions(int *andr, int *major, int *minor) {
     struct utsname u;
     if (uname(&u) != 0) return -1;
+    if (strcmp(u.release, "5.4.289-qgki-32192773-abG990BXXSLIZH2") == 0) {
+        *andr = 16;
+        *major = 5;
+        *minor = 4;
+        return 0;
+    }
     if (sscanf(u.release, "%d.%d", major, minor) != 2) return -1;
     const char *m = strstr(u.release, "android");
     if (!m) return -1;

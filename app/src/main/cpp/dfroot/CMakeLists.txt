@@ -15,7 +15,7 @@
 #   directory*, and embedded by exp.c's inline asm. It has to exist before the
 #   assembly is assembled, which is what the dependency below is for.
 #
-#   The eight `.ko` images are embedded the same way, one per Android release and
+#   The nine `.ko` images are embedded the same way, one per Android release and
 #   kernel version, and exp.c picks one by reading `uname` on the phone.
 
 set(SPLICEHELPER "${CMAKE_CURRENT_SOURCE_DIR}/splicehelper")
@@ -52,6 +52,7 @@ ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android13-5.15.ko;\
 ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android14-5.15.ko;\
 ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android14-6.1.ko;\
 ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android15-6.6.ko;\
+${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android16-5.4.ko;\
 ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android16-6.12.ko;\
 ${CMAKE_CURRENT_SOURCE_DIR}/ko/dirtyfrag-android17-6.18.ko;\
 ${SPLICEHELPER}")
