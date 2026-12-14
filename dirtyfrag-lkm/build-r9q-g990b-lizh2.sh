@@ -39,7 +39,8 @@ if [[ "$kernel_release" != "$EXPECTED_RELEASE" ]]; then
 fi
 
 for option in CONFIG_SEC_R9Q_PROJECT CONFIG_MACH_R9Q_EUR_OPENX \
-              CONFIG_SECURITY_SELINUX_DEVELOP CONFIG_CFI_CLANG CONFIG_MODVERSIONS; do
+              CONFIG_SECURITY_SELINUX_DEVELOP CONFIG_KPROBES \
+              CONFIG_CFI_CLANG CONFIG_MODVERSIONS; do
     if ! grep -Fxq "$option=y" "$KERNEL_OUT/.config"; then
         echo "Target config is missing $option=y" >&2
         exit 1
@@ -60,6 +61,9 @@ check_crc __stack_chk_fail 0xf0fdf6cb
 check_crc memset 0xdcb764ad
 check_crc printk 0xc5850110
 check_crc sprint_symbol 0x661601de
+check_crc param_ops_string 0xad31df69
+check_crc register_kprobe 0x3ce77caf
+check_crc unregister_kprobe 0xeb3f8466
 
 OBJCOPY_PATH="$(command -v "$LLVM_OBJCOPY")"
 if ! command -v "${CROSS_COMPILE}elfedit" >/dev/null 2>&1; then
@@ -89,6 +93,20 @@ if ! strings "$ARTIFACT" | grep -Fxq \
     echo "Built module vermagic does not exactly match the target" >&2
     exit 1
 fi
+
+for handoff_string in \
+    'package_name' \
+    '/data/user_de/0/dev.rushiranpise.rmgnext/ksud' \
+    '/data/local/tmp/.ksud-stage' \
+    '/data/local/tmp/dfroot-ksud.log' \
+    'late-load --package-name' \
+    '/dev/dfm0' \
+    '/dev/dfm1'; do
+    if ! strings "$ARTIFACT" | grep -Fq "$handoff_string"; then
+        echo "Built module is missing its handoff string: $handoff_string" >&2
+        exit 1
+    fi
+done
 
 mkdir -p "$(dirname -- "$APP_KO")" "$(dirname -- "$DFR_KO")"
 APP_TMP="$APP_KO.tmp.$$"

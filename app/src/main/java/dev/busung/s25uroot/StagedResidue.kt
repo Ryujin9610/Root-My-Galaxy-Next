@@ -407,6 +407,7 @@ internal object StagedResidue {
         StagedPath(ManagerInstall.SHELL_APK_PATH, ResidueRole.ManagerApk),
         StagedPath("/data/local/tmp/rmgnext-shizuku-payload", ResidueRole.Payload),
         StagedPath("/data/local/tmp/rmgnext-shizuku-exploit.log", ResidueRole.Log),
+        StagedPath("/data/local/tmp/dfroot-ksud.log", ResidueRole.Log),
         StagedPath("/data/local/tmp/rmgnext-ksud-helper", ResidueRole.Helper),
         StagedPath("/data/local/tmp/rmgnext-payload", ResidueRole.Payload),
         StagedPath("/data/local/tmp/rmgnext-exploit.log", ResidueRole.Log),
