@@ -65,6 +65,12 @@ check_crc param_ops_string 0xad31df69
 check_crc register_kprobe 0x3ce77caf
 check_crc unregister_kprobe 0xeb3f8466
 
+if ! grep -Eq '^#define[[:space:]]+KALLSYMS_LOOKUP_FROM_SPRINT_SYMBOL[[:space:]]+0xaa4UL$' \
+    "$HERE/dirtyfrag.c"; then
+    echo "DirtyFrag source does not contain the verified SLIZH2 symbol spacing" >&2
+    exit 1
+fi
+
 OBJCOPY_PATH="$(command -v "$LLVM_OBJCOPY")"
 if ! command -v "${CROSS_COMPILE}elfedit" >/dev/null 2>&1; then
     echo "Missing AArch64 GCC toolchain helper: ${CROSS_COMPILE}elfedit" >&2
@@ -103,6 +109,10 @@ for handoff_string in \
     'DEFEX probe results' \
     'sprint_symbol.cfi_jt' \
     'resolved sprint_symbol CFI jump table' \
+    'SLIZH2 kallsyms candidate check failed' \
+    'validated kallsyms_lookup_name' \
+    'selinux_state resolved' \
+    'usermode-helper symbols resolved' \
     'late-load --package-name' \
     '/dev/dfm0' \
     '/dev/dfm1'; do

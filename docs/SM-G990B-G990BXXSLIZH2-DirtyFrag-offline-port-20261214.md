@@ -62,7 +62,8 @@ helper in three target-specific ways:
    showed that this resolves to `sprint_symbol.cfi_jt`, a four-byte Clang CFI
    jump-table entry, not the function body. The follow-up helper now recognizes
    that entry, decodes its AArch64 `B` immediate, and verifies the destination
-   with `sprint_symbol()` before scanning. The target symbol map places
+   with `sprint_symbol()` before looking up the target symbol. The recovered
+   kernel ELF places
    `kallsyms_lookup_name` at `ffffffc0103e1cd8` and the `sprint_symbol` body at
    `ffffffc0103e277c`, a distance of `0xaa4` bytes.
 3. Only `dirtyfrag_init()` disables Clang CFI instrumentation because it
@@ -376,3 +377,48 @@ module-loader behavior for unknown parameters is visible in
 [`unknown_module_param_cb()` and `parse_args()`](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3528-L3544)
 and the following `do_init_module()` path
 ([source](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3659-L3687)).
+
+## Offline symbol-lookup bound review (2026-12-14)
+
+The earlier helper used an unlogged four-byte scan up to 4 MiB below
+`sprint_symbol`, followed by another scan up to 4 MiB above it. That allowed
+as many as 2,097,152 `sprint_symbol()` calls if the name was not found. The
+last live kernel-log line only proves that the helper resolved the CFI entry
+to the `sprint_symbol` body; it does not prove whether the following lookup
+validated or completed.
+
+I checked the recovered SLIZH2 kernel ELF directly. Its SHA-256 is
+`AC26E724175922F9C893685927D5D866C42DA2FB0F4A8C9F601E84FF76C642DB`. Its
+symbol values are:
+
+```text
+ffffffc0103e1cd8 T kallsyms_lookup_name
+ffffffc0103e277c T sprint_symbol
+ffffffc0117b5010 t sprint_symbol.cfi_jt
+```
+
+The live log recorded
+`sprint_symbol.cfi_jt ffffffc011875010 -> ffffffc0104a277c`. Both live
+addresses are `+0xc0000` from the corresponding recovered-image addresses,
+so the relocation does not change their spacing. The runtime candidate for
+`kallsyms_lookup_name` is therefore `ffffffc0104a1cd8`, exactly `0xaa4` bytes
+(681 aligned four-byte steps) below the runtime `sprint_symbol` body. The
+earlier report's `0xaa4` spacing was correct; the apparent discrepancy came
+from comparing runtime addresses to the unrelocated recovered-image map.
+
+The target helper now computes only `sprint_symbol - 0xaa4`, asks
+`sprint_symbol()` to confirm that exact address names
+`kallsyms_lookup_name+0x0`, and fails closed if it does not. This removes the
+multi-megabyte fallback and logs the validated candidate. It also logs
+successful resolution of `selinux_state` and the usermode-helper symbols so a
+future diagnostic can distinguish those init stages. The exact firmware
+release gate and target kernel build checks remain in place. This is an
+offline source change; it has not been run on the phone.
+
+The revised LKM compiled against the SLIZH2 kernel source/output with Android
+NDK r27c Clang 18.0.3. The build script passed the exact release, config,
+CRC, source-offset, handoff-string, and vermagic checks. The resulting module
+is 18,944 bytes with SHA-256
+`f3cb701db4f8dfc66fc934588a4108238ba3ac68b7137a7aa8979515b5cd897a`; both
+temporary output copies had the same hash. They were kept outside the repo;
+the APKs were not rebuilt and the phone was not touched.

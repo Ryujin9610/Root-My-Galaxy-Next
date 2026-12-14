@@ -34,8 +34,8 @@ typedef int (*usermodehelper_exec_t)(struct subprocess_info *info, int wait);
 
 static unsigned long (*kln_addr)(const char *name);
 
-#define SCAN_STRIDE	4UL
-#define SCAN_MAX	(4UL * 1024UL * 1024UL / SCAN_STRIDE) /* 1M iterations, 4 MB */
+/* Exact SLIZH2 kernel.Image spacing, checked at runtime with sprint_symbol(). */
+#define KALLSYMS_LOOKUP_FROM_SPRINT_SYMBOL	0xaa4UL
 
 #ifdef CONFIG_SEC_R9Q_PROJECT
 #if !defined(CONFIG_MACH_R9Q_EUR_OPENX) || !defined(CONFIG_SECURITY_SELINUX_DEVELOP)
@@ -116,26 +116,28 @@ static unsigned long sprint_symbol_body_address(void)
 	return target;
 }
 
-static unsigned long scan_one_dir(unsigned long start, int dir)
+static unsigned long find_kallsyms_lookup_name(unsigned long sprint_address)
 {
-	static char buf[256];
+	static char symbol[256];
 	unsigned long address;
-	unsigned long i;
 
-	for (i = 0; i < SCAN_MAX; i++) {
-		if (dir < 0) {
-			if (start < (i + 1) * SCAN_STRIDE)
-				break;
-			address = start - (i + 1) * SCAN_STRIDE;
-		} else {
-			address = start + (i + 1) * SCAN_STRIDE;
-		}
-		memset(buf, 0, sizeof(buf));
-		sprint_symbol(buf, address);
-		if (name_is(buf, "kallsyms_lookup_name"))
-			return address;
+	if (sprint_address < KALLSYMS_LOOKUP_FROM_SPRINT_SYMBOL) {
+		pr_err("dirtyfrag: sprint_symbol address underflows target offset\n");
+		return 0;
 	}
-	return 0;
+
+	address = sprint_address - KALLSYMS_LOOKUP_FROM_SPRINT_SYMBOL;
+	memset(symbol, 0, sizeof(symbol));
+	sprint_symbol(symbol, address);
+	if (!name_is(symbol, "kallsyms_lookup_name")) {
+		pr_err("dirtyfrag: SLIZH2 kallsyms candidate check failed at %px (%s)\n",
+		       (void *)address, symbol);
+		return 0;
+	}
+
+	pr_info("dirtyfrag: validated kallsyms_lookup_name at %px (sprint_symbol - 0x%lx)\n",
+		(void *)address, KALLSYMS_LOOKUP_FROM_SPRINT_SYMBOL);
+	return address;
 }
 
 static int package_name_is_safe(void)
@@ -196,12 +198,9 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 	if (!anchor)
 		return -ENODEV;
 
-	/* Find kallsyms_lookup_name from the exported sprint_symbol anchor. */
-	found = scan_one_dir(anchor, -1);
-	if (!found)
-		found = scan_one_dir(anchor, +1);
+	/* Resolve the exact SLIZH2 offset and fail closed if the name disagrees. */
+	found = find_kallsyms_lookup_name(anchor);
 	if (!found) {
-		pr_err("dirtyfrag: kallsyms_lookup_name not in scan window\n");
 		return -ENODEV;
 	}
 	kln_addr = (kallsyms_lookup_name_t)found;
@@ -211,6 +210,7 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 		pr_err("dirtyfrag: selinux_state unresolved\n");
 		return -ENODEV;
 	}
+	pr_info("dirtyfrag: selinux_state resolved at %px\n", (void *)selinux_state);
 
 	if (!package_name_is_safe()) {
 		pr_err("dirtyfrag: invalid package_name module parameter\n");
@@ -224,6 +224,7 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 		       (void *)setup_addr, (void *)exec_addr);
 		return -ENOENT;
 	}
+	pr_info("dirtyfrag: usermode-helper symbols resolved\n");
 	umh_setup = (usermodehelper_setup_t)setup_addr;
 	umh_exec = (usermodehelper_exec_t)exec_addr;
 	probe_user_exec = register_kprobe(&kp_user_exec);
