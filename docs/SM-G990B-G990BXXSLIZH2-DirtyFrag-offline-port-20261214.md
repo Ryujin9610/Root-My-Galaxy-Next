@@ -117,8 +117,9 @@ tasks). The app APK contains the exact 9,272-byte module embedded in
 | `dfr/build/outputs/apk/debug/dfr-debug.apk` | `62ae7b1a61c6cdfe7154772f89e26106bf7ab86fe576da25c0b279f83b877ec4` |
 
 The build emitted existing C/C++ and Kotlin warnings in the DFR and app
-sources; no build error remained. These are debug artifacts and were not
-installed.
+sources; no build error remained. The DFR debug APK was not confirmed
+installed. A later read-only pull verified that the installed app APK matches
+the app debug APK byte-for-byte; see the installed-artifact audit below.
 
 ## On-device diagnostic run
 
@@ -171,3 +172,45 @@ part of this path.
 
 KernelSU source references: [`ksucalls.rs`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/userspace/ksud/src/ksucalls.rs#L32-L45)
 and [`setuid_hook.c`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/kernel/hook/setuid_hook.c#L25-L46).
+
+## Installed APK to helper-module handoff audit
+
+After the run, the installed `dev.rushiranpise.rmgnext` `base.apk` was pulled
+read-only and inspected. Its SHA-256 is
+`de13271fc8024c2ab41034f2b2c8c321f414baff6ae1cd28f50be8b437f5d7f4`, matching
+the debug APK recorded above. The APK's `lib/arm64-v8a/libdfroot.so` contains
+the exact 9,272-byte target module, SHA-256
+`64196f0976ae7c8b7f9fe40abdbb6b237b79649ebb6ff1c65bc8a635fbfe01e1`.
+This verifies which native module was in the build used for the diagnostic.
+
+The native shellcode passes `package_name=<manager>` to `/vendor/bin/insmod`
+and the monitor waits for `/dev/dfm0` (success) or `/dev/dfm1` (daemon error).
+The embedded module does not declare a `package_name` parameter and has no
+`ksud`, `late-load`, or `dfm0`/`dfm1` implementation. Its source only attempts
+to locate `selinux_state`, clear the enforcing byte, log
+“Successfully set selinux permissive,” and return `-E2BIG` from init. The
+module therefore does not implement the KernelSU daemon handoff or the result
+protocol expected by this native loader.
+
+The upstream Linux 5.4 module loader treats an unknown module argument as a
+warning and continues to module initialization; `package_name` being unknown
+does not by itself explain a rejected insertion. If the Samsung kernel keeps
+this behavior, the helper's init can still run, but it has no code to start
+`ksud` or create the markers, so the native monitor will time out. This is a
+source-level integration mismatch, not proof that the DirtyFrag page-cache
+trigger itself succeeded. The available run did not capture kernel logs that
+would prove whether `dirtyfrag_init()` executed.
+
+Evidence: [shellcode parameter and `insmod` call](../app/src/main/cpp/dfroot/libcxx.S),
+[marker monitor](../app/src/main/cpp/dfroot/exp.c), and
+[target helper source](../dirtyfrag-lkm/dirtyfrag.c). The upstream 5.4
+behavior is visible in [`unknown_module_param_cb()` and the `parse_args()`
+call](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3528-L3544)
+and its following loader path through `do_init_module()`
+([source](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3659-L3687)).
+
+The next code change should make the helper and native loader agree on one
+handoff contract, then verify the revised APK offline for the parameter,
+daemon invocation, and marker behavior before another on-device run. The
+current APK should not be used for another attempt; the separate Manager
+seccomp issue becomes relevant only after this handoff is corrected.
