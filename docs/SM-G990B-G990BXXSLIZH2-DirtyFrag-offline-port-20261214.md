@@ -5,8 +5,10 @@
 - Device: Samsung Galaxy S21 FE `SM-G990B` (`r9q`).
 - Firmware: `G990BXXSLIZH2`, Android 16 / API 36.
 - Kernel release: `5.4.289-qgki-32192773-abG990BXXSLIZH2`.
-- Work performed: source/config review, target module build, and local RMG Next integration/build.
-- No exploit trigger, kernel-module load, root action, or flash was attempted on the phone.
+- Work performed: source/config review, target module build, local RMG Next
+  integration/build, one live Device-tier diagnostic run, and post-run checks.
+- No partition flash occurred. The live run did not confirm a persistent
+  KernelSU installation or active root.
 
 ## Applicability evidence
 
@@ -35,8 +37,8 @@ The target config has `CONFIG_USER_NS` disabled, so an ordinary app cannot
 obtain `CAP_NET_ADMIN` through a new user namespace. RMG Next's `StageHop`
 source is designed to run the DFR receiver in Android `network_stack`, which
 has `CAP_NET_ADMIN` and the `netlink_xfrm_socket` permission needed to create
-the XFRM state. The StageHop path and the exploit itself have not been
-verified on this phone. The original RMG Next code rejected this release
+the XFRM state. The StageHop path and a successful exploit outcome remain
+unverified. The original RMG Next code rejected this release
 before the first page-cache write because 5.4 was outside its supported
 kernel map and the Samsung release string has no `android<N>` token.
 
@@ -118,14 +120,54 @@ The build emitted existing C/C++ and Kotlin warnings in the DFR and app
 sources; no build error remained. These are debug artifacts and were not
 installed.
 
-## Remaining validation
+## On-device diagnostic run
 
-The offline result establishes source applicability and module ABI
-compatibility inputs, not successful exploitation or successful module
-initialization on the phone. No `insmod`, SELinux change, `/dev/ksu` creation,
-or KernelSU Manager status has been observed from this build. When the phone
-is available, the next validation should be one RMG Next **Device-tier**
-attempt with diagnostics and module loading enabled, followed by checking the
-KernelSU Manager and `/dev/ksu`. Stop if the app reports an unsupported
-release or if the phone becomes unstable. No partition flashing is part of
-this path.
+One run was performed on 2026-12-14 using RMG Next `0.13+local.af081c2`
+(`30038310`), the exact **Device** payload tier, and KernelSU/module loading
+enabled; no KernelSU modules were installed. RMG verified and staged the
+4,849,960-byte KernelSU service, reported patching `crash_dump64`,
+`libstagefrighthw.so`, and `libc++.so`, then reached
+`libc++: mutex acquired, loading custom module`. The run log labels this route
+“no helper, no Shizuku, no temporary root”; the stored `shizuku_mode=true`
+preference did not mean Shizuku participated in this DirtyFrag path.
+
+The native monitor printed `***FAILED***: check logs`, restored the patched
+trampoline and shellcode, and dropped the cache. In the inspected RMG Next
+source, this generic message means neither `/dev/dfm0` (success) nor
+`/dev/dfm1` (explicit daemon error) appeared within the five-second monitor
+window. It does not identify which exploit or module-init step failed. See
+the [marker handling in RMG Next](https://github.com/Ryujin9610/Root-My-Galaxy-Next/blob/codex/r9q-dirtyfrag-5.4/app/src/main/cpp/dfroot/exp.c#L596-L619).
+RMG then waited up to 120 seconds for independent root confirmation and
+found none.
+
+![RMG Next DirtyFrag result](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-RMG-result-20261214.png)
+
+![KernelSU Manager after the run](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-KSU-manager-20261214.png)
+
+Shell-visible post-run checks found no `/dev/ksu`, no `/system/bin/su`, no
+KernelSU entry in `/proc/modules`, and no `/sys/module/kernelsu` or
+`/sys/module/ksu` entry. The shell could not read `/data/adb/ksud`. KernelSU
+Manager v3.3.0 showed “Not supported” for this non-GKI 5.4 kernel.
+
+Manager logcat provides a separate control-path clue. At 17:52,
+`libksud.so debug su` ran under app UID `10152` and was killed by Android
+seccomp when it issued arm64 syscall 142 (`reboot`). In the inspected
+KernelSU source, `ksud` uses `SYS_reboot` with install-magic arguments to
+request a driver file descriptor, while the manager-UID hook arranges for
+that syscall to pass the app seccomp filter. The denial shows that the
+exception was not in effect for this Manager process at that time. This is
+consistent with the KSU manager hook being unavailable or not recognizing
+this UID, but it does not identify why the DirtyFrag chain failed. A separate
+process named `me.weishu.kernelsu:root:0` had app UID `10152` and crashed
+because Android rejected a writable `main.jar`; its process name is not
+evidence of root.
+
+RMG reported page-cache patch writes, but the run does not confirm a
+successful exploit, helper-module initialization, or active KernelSU driver.
+The next useful work is source/log analysis of the trigger-to-initializer
+transition and the manager handshake. Repeating the attempt before that
+distinction is clearer would not add much evidence. No partition flashing is
+part of this path.
+
+KernelSU source references: [`ksucalls.rs`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/userspace/ksud/src/ksucalls.rs#L32-L45)
+and [`setuid_hook.c`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/kernel/hook/setuid_hook.c#L25-L46).
