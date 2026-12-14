@@ -99,6 +99,10 @@ for handoff_string in \
     '/data/user_de/0/dev.rushiranpise.rmgnext/ksud' \
     '/data/local/tmp/.ksud-stage' \
     '/data/local/tmp/dfroot-ksud.log' \
+    '/data/local/tmp/dfroot-ksud-started' \
+    'DEFEX probe results' \
+    'sprint_symbol.cfi_jt' \
+    'resolved sprint_symbol CFI jump table' \
     'late-load --package-name' \
     '/dev/dfm0' \
     '/dev/dfm1'; do

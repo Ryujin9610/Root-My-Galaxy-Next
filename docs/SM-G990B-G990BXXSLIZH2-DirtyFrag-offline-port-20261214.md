@@ -6,7 +6,7 @@
 - Firmware: `G990BXXSLIZH2`, Android 16 / API 36.
 - Kernel release: `5.4.289-qgki-32192773-abG990BXXSLIZH2`.
 - Work performed: source/config review, target module build, local RMG Next
-  integration/build, one live Device-tier diagnostic run, and post-run checks.
+  integration/build, two Device-tier diagnostic runs, and post-run checks.
 - No partition flash occurred. The live run did not confirm a persistent
   KernelSU installation or active root.
 
@@ -56,15 +56,17 @@ helper in three target-specific ways:
    offset is selected only when `CONFIG_SEC_R9Q_PROJECT` is set and the build
    also has `CONFIG_MACH_R9Q_EUR_OPENX` and
    `CONFIG_SECURITY_SELINUX_DEVELOP`.
-2. The `sprint_symbol` scan anchor is made with an AArch64 `adrp`/`add`
-   relocation to the exported kernel symbol. This avoids anchoring the scan
-   to a module-local CFI jump-table thunk. The target symbol map places
-   `kallsyms_lookup_name` at `ffffffc0103e1cd8` and `sprint_symbol` at
+2. The first handoff build used an AArch64 `adrp`/`add` relocation to the
+   exported `sprint_symbol` symbol as its scan anchor. The later bug report
+   showed that this resolves to `sprint_symbol.cfi_jt`, a four-byte Clang CFI
+   jump-table entry, not the function body. The follow-up helper now recognizes
+   that entry, decodes its AArch64 `B` immediate, and verifies the destination
+   with `sprint_symbol()` before scanning. The target symbol map places
+   `kallsyms_lookup_name` at `ffffffc0103e1cd8` and the `sprint_symbol` body at
    `ffffffc0103e277c`, a distance of `0xaa4` bytes.
 3. Only `dirtyfrag_init()` disables Clang CFI instrumentation because it
-   calls the dynamically found `kallsyms_lookup_name` pointer and this kernel
-   does not expose a matching CFI jump-table alias. The rest of the module
-   retains CFI.
+   calls the dynamically found `kallsyms_lookup_name` pointer without a CFI
+   type-compatible declaration. The rest of the module retains CFI.
 
 The embedded module is routed only when `uname().release` exactly equals the
 SLIZH2 release string. Other Linux 5.4 releases are rejected by this module
@@ -74,6 +76,9 @@ page-cache write.
 
 ## Build verification
 
+This is the initial diagnostic build used for the 20:37 phone attempt; its
+CFI-anchor rejection is documented below.
+
 The module was built against the target `.config` and `Module.symvers` from
 the Samsung SLIZH2 source package. The build toolchain was Ubuntu Clang 21;
 the target kernel was built with Clang 11, so this is not a byte-for-byte
@@ -81,7 +86,7 @@ toolchain reproduction. Preparation emitted Samsung's benign
 `secgetspf: No such file` warning. External module build and modpost completed
 without unresolved-symbol or CRC errors.
 
-The resulting `dirtyfrag-android16-5.4.ko` is 9,272 bytes, AArch64
+The revised `dirtyfrag-android16-5.4.ko` is 13,952 bytes, AArch64
 relocatable, and has this exact vermagic:
 
 ```text
@@ -89,7 +94,7 @@ relocatable, and has this exact vermagic:
 ```
 
 Its SHA-256 is
-`64196f0976ae7c8b7f9fe40abdbb6b237b79649ebb6ff1c65bc8a635fbfe01e1`.
+`CB9B6D472BD89AD120FC4884CBEE41308787B89769DC45B172ADD9378A9D5117`.
 The five relevant target CRCs in `Module.symvers` match the generated module:
 
 | Symbol | Target CRC |
@@ -106,111 +111,215 @@ required config options, symbol CRCs, and resulting module vermagic before
 staging the artifact in both native code paths. A fresh run of that script
 reproduced the same SHA-256 in both output locations.
 
-RMG Next's debug APK build also succeeded with `:app:assembleDebug` (81 Gradle
-tasks). The app APK contains the exact 9,272-byte module embedded in
+RMG Next's debug APK build succeeded with `:app:assembleDebug` and
+`:dfr:assembleDebug`. The app APK contains the exact 13,952-byte module in
 `lib/arm64-v8a/libdfroot.so`; the staged DFR APK contains it in
-`lib/arm64-v8a/libexp.so`.
+`lib/arm64-v8a/libexp.so`. The APK embeds were checked against the built
+module; the tests were not run.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `app/build/outputs/apk/debug/app-debug.apk` | `de13271fc8024c2ab41034f2b2c8c321f414baff6ae1cd28f50be8b437f5d7f4` |
-| `dfr/build/outputs/apk/debug/dfr-debug.apk` | `62ae7b1a61c6cdfe7154772f89e26106bf7ab86fe576da25c0b279f83b877ec4` |
+| `app/build/outputs/apk/debug/app-debug.apk` | `E07DD467A4A5E8487C566E8AD2CF511DFFE521C01394F397AEC118C1A5D632E0` |
+| `dfr/build/outputs/apk/debug/dfr-debug.apk` | `32D5DB875425AEE77F7D68AE1517776439768DEB836F7245E17310CF8194463B` |
 
 The build emitted existing C/C++ and Kotlin warnings in the DFR and app
 sources; no build error remained. The DFR debug APK was not confirmed
 installed. A later read-only pull verified that the installed app APK matches
-the app debug APK byte-for-byte; see the installed-artifact audit below.
+the app debug APK byte-for-byte; see the revised handoff section below.
 
-## On-device diagnostic run
+## On-device diagnostic runs
 
-One run was performed on 2026-12-14 using RMG Next `0.13+local.af081c2`
-(`30038310`), the exact **Device** payload tier, and KernelSU/module loading
-enabled; no KernelSU modules were installed. RMG verified and staged the
-4,849,960-byte KernelSU service, reported patching `crash_dump64`,
-`libstagefrighthw.so`, and `libc++.so`, then reached
-`libc++: mutex acquired, loading custom module`. The run log labels this route
-“no helper, no Shizuku, no temporary root”; the stored `shizuku_mode=true`
-preference did not mean Shizuku participated in this DirtyFrag path.
+### Earlier 8-second success label (20:02)
 
-The native monitor printed `***FAILED***: check logs`, restored the patched
-trampoline and shellcode, and dropped the cache. In the inspected RMG Next
-source, this generic message means neither `/dev/dfm0` (success) nor
-`/dev/dfm1` (explicit daemon error) appeared within the five-second monitor
-window. It does not identify which exploit or module-init step failed. See
-the [marker handling in RMG Next](https://github.com/Ryujin9610/Root-My-Galaxy-Next/blob/codex/r9q-dirtyfrag-5.4/app/src/main/cpp/dfroot/exp.c#L596-L619).
-RMG then waited up to 120 seconds for independent root confirmation and
-found none.
+The saved record `9b1d2717-993d-442f-ad83-f324aaa6ac6a` says “Succeeded” and
+“Rooted in 8 s.” That duration is plausible: the user reports 6–10 seconds on
+an S25 and expects the slower S21 to take 8–15 seconds or longer. Duration
+alone does not establish whether this run succeeded. The available native log
+for this S21 record says the chain's five-second handoff wait expired without
+`/dev/dfm0` or `/dev/dfm1`, and the log has no positive root reading. The old
+verdict logic treated return code 2 as reaching the daemon, which explains how
+the success card could appear without that evidence. Treat the saved success
+label as unverified and likely misclassified; it does not prove that an
+8-second root is impossible. The history record is retained for comparison.
 
-![RMG Next DirtyFrag result](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-RMG-result-20261214.png)
+### Fresh-boot diagnostic run (20:37–20:39)
 
-![KernelSU Manager after the run](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-KSU-manager-20261214.png)
+After a full reboot, the app was in a clean boot state. Before this run, the
+cached P0 offset was cleared in RMG Next **Settings → System → Trash**; the
+panel was reopened and showed “Nothing cached.” The historical run records
+were left intact. The run used RMG Next `0.13+local.7e54c39` (`30050143`),
+KernelSU, and the exact **Device** tier for “Galaxy S21 FE 5G (SM-G990B) |
+Kernel 5.4.289.” No KernelSU modules were installed. The run record is
+`58b24af5-1b07-4521-be7e-bf2879f42b8c`.
 
-Shell-visible post-run checks found no `/dev/ksu`, no `/system/bin/su`, no
-KernelSU entry in `/proc/modules`, and no `/sys/module/kernelsu` or
-`/sys/module/ksu` entry. The shell could not read `/data/adb/ksud`. KernelSU
-Manager v3.3.0 showed “Not supported” for this non-GKI 5.4 kernel.
+RMG verified and staged the 4,849,960-byte KernelSU service, then reported
+patching `crash_dump64`, the 13,952-byte `libstagefrighthw.so` payload, and
+the `libc++.so` shellcode and trampoline. It reached
+`libc++: mutex acquired, loading custom module`, then printed
+`***FAILED***: check logs`. It restored the trampoline and shellcode and
+dropped the cache. The native monitor's five-second wait expired without
+either `/dev/dfm0` or `/dev/dfm1`.
 
-Manager logcat provides a separate control-path clue. At 17:52,
-`libksud.so debug su` ran under app UID `10152` and was killed by Android
-seccomp when it issued arm64 syscall 142 (`reboot`). In the inspected
-KernelSU source, `ksud` uses `SYS_reboot` with install-magic arguments to
-request a driver file descriptor, while the manager-UID hook arranges for
-that syscall to pass the app seccomp filter. The denial shows that the
-exception was not in effect for this Manager process at that time. This is
-consistent with the KSU manager hook being unavailable or not recognizing
-this UID, but it does not identify why the DirtyFrag chain failed. A separate
-process named `me.weishu.kernelsu:root:0` had app UID `10152` and crashed
-because Android rejected a writable `main.jar`; its process name is not
-evidence of root.
+The revised helper's `/data/local/tmp/dfroot-ksud-started` marker and
+`/data/local/tmp/dfroot-ksud.log` were both absent after the run. This does
+not tell us whether module initialization never began, the usermode helper
+did not start, or the helper failed before it could create its diagnostic
+files. No readable kernel log was available to distinguish those cases.
+`/data/local/tmp/.ksud-stage` existed, but its 4,849,960-byte file timestamp
+was 2026-12-13 23:36 +01:00, before this attempt; it is stale residue, not
+evidence that this run copied the daemon.
+The helper source clears the verified SELinux enforcing byte immediately
+before it invokes the usermode helper, but `getenforce` still returned
+`Enforcing` afterward. Along with the missing start marker and unchanged
+stage-file time, this is consistent with the helper not reaching that point;
+without kernel logs it is not proof of where execution stopped.
+RMG waited its full 120-second root-confirmation window and recorded a
+failure at the kernel-exploit step, rather than repeating the earlier
+unverified success label.
 
-RMG reported page-cache patch writes, but the run does not confirm a
-successful exploit, helper-module initialization, or active KernelSU driver.
-The next useful work is source/log analysis of the trigger-to-initializer
-transition and the manager handshake. Repeating the attempt before that
-distinction is clearer would not add much evidence. No partition flashing is
-part of this path.
+![RMG Next result after the fresh-boot run](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-RMG-result-20261214.png)
 
-KernelSU source references: [`ksucalls.rs`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/userspace/ksud/src/ksucalls.rs#L32-L45)
+![Earlier success card without positive handoff evidence](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-prior-8s-success-card-20261214.png)
+
+![KernelSU Manager after the fresh-boot run](screenshots/SM-G990B-G990BXXSLIZH2-DirtyFrag-KSU-manager-20261214.png)
+
+Post-run shell checks found no `/dev/ksu`, `/dev/dfm0`, `/dev/dfm1`, or
+`/system/bin/su`; `/sys/module/kernelsu` and `/sys/module/ksu` were absent,
+and `/proc/modules` had no KernelSU entry. `getenforce` still reported
+`Enforcing`. RMG Home showed “Not installed” and “KernelSU — Not loaded.”
+KernelSU Manager v3.3.0 (32601-2) showed “Not supported” for the exact
+5.4.289 kernel.
+
+## Handoff boundary from source and live properties
+
+The `libc++: mutex acquired, loading custom module` line corresponds to the
+native `/dev/df` marker. It shows the trigger reached its custom-module launch
+path. The Android bug report captured the kernel line below for the same
+attempt:
+
+```text
+[   63.556219] [3: insmod:13741] dirtyfrag: sprint_symbol anchor check failed (sprint_symbol.cfi_jt+0x0/0x4)
+```
+
+This confirms `insmod` entered `dirtyfrag_init()`. Its initial self-check
+resolved the exported `sprint_symbol` address to the four-byte Clang CFI
+jump-table entry `sprint_symbol.cfi_jt`, while the code required the function
+body's exact symbol name. The module returned `-ENODEV` there, before scanning
+for `kallsyms_lookup_name`, registering either kprobe, clearing SELinux
+enforcement, or calling the usermode helper. That precisely explains the
+absent helper marker/log, unchanged staged daemon, missing KSU paths, and
+KernelSU Manager's “Not supported” state in this attempt. This is the first
+confirmed fault in the S21 rooting path.
+
+The exact target kernel config has `CONFIG_MODULES=y`,
+`CONFIG_MODULE_SIG` unset, `CONFIG_CFI_CLANG=y`,
+`CONFIG_CFI_CLANG_SHADOW=y`, `CONFIG_STATIC_USERMODEHELPER=y`, and
+`CONFIG_SECURITY_DEFEX=y`. The module-signature check is not the failure here:
+the bug report proves module initialization reached our code. The kernel's
+static helper path is
+`/system/bin/umh/usermode-helper-replica`, which was absent on the phone, but
+the port explicitly changes `subprocess_info.path` to `/system/bin/sh` before
+calling `call_usermodehelper_exec()`. The missing replica path did not block
+this attempt because execution stopped earlier.
+
+Samsung DEFEX remains a later handoff gate. The target DEFEX Makefile sets
+`UMH_RESTRICTION_ENABLE=true` and `OEM_UNLOCK_DEPENDENCY=true`. Its
+`task_defex_user_exec()` allows the helper immediately when
+`boot_state_unlocked` is true; otherwise it checks the DEFEX rules and can
+deny the path. A read-only ADB property snapshot from this connected phone
+reported `ro.boot.verifiedbootstate=green`,
+`ro.boot.flash.locked=1`, `ro.boot.vbmeta.device_state=locked`, and
+`ro.boot.warranty_bit=0`. These properties report the S21 bootloader as
+locked. The port tries to skip `task_defex_user_exec()` with a kprobe, but
+this attempt failed before registering it. After the CFI-anchor fix, probe
+registration and the helper launch will be the next gates to inspect.
+
+The target `call_usermodehelper_exec()` calls DEFEX before queueing work. Its
+DEFEX-denial branch jumps out while the return value is still zero, so a zero
+return by itself would not prove that the shell launched if the kprobe did not
+bypass the check. The follow-up helper writes both probe return codes as its
+first transcript entry after the shell starts; failed kprobe registrations are
+also logged by the module. The next run should correlate those entries with
+the CFI-resolution line and the start marker.
+
+The S21's expected 8–15+ second duration is plausible, but timing was not the
+cause of this attempt's failure: the module explicitly rejected the CFI
+jump-table anchor before it reached the helper.
+
+The RMG run log labels the route “no helper, no Shizuku, no temporary root.”
+The saved run metadata nevertheless has `usedShizuku=true`; that flag does
+not match the flow's own description and should not be used as evidence that
+Shizuku participated. A separate earlier Manager logcat event at 17:52 showed
+`libksud.so debug su` killed by Android seccomp on arm64 syscall 142
+(`reboot`); that clue concerns the Manager control path and does not explain
+this run's missing helper marker. No partition flash occurred.
+
+## CFI anchor fix build and install
+
+The follow-up module now accepts either a direct `sprint_symbol` body address
+or the target's four-byte `sprint_symbol.cfi_jt` entry. For the CFI entry it
+decodes the AArch64 unconditional-branch immediate and verifies the target
+resolves back to the exact `sprint_symbol` body before scanning for
+`kallsyms_lookup_name`.
+
+The rebuilt module is 12,696 bytes with SHA-256
+`1E0CC36A3FC623CDA90C5BD6F19D816AF1AE792A696A14565EBFF832B68CE1A8` and the
+same exact SLIZH2 vermagic. The RMG Next app and DFR APK builds both succeeded.
+The app debug APK SHA-256 is
+`A9BA915D6EEFAA333530908EE73731EED5022110D743D46057C67E1FD9EEA9C2`; the DFR
+debug APK SHA-256 is
+`7A5EBCB65EE3FB0F32C58D636519B90ED5638DE532F34E5205BDB1A1B507A0C0`.
+Binary checks confirmed that each APK embeds the exact new module bytes in
+`lib/arm64-v8a/libdfroot.so` and `lib/arm64-v8a/libexp.so` respectively.
+
+The updated app APK was installed with `adb install -r`; Package Manager
+reports `0.13+local.7e54c39` (`versionCode=30054916`), and the installed
+`base.apk` SHA-256 matches the app debug APK. The DFR APK was built but not
+installed. No exploit was run after this install, so this fix has not yet been
+validated on the phone. Gradle completed with existing C/C++ and Kotlin
+warnings. The module build reported `llvm-nm: not found` but completed LTO,
+MODPOST, and linking without unresolved symbols or CRC errors; no tests were
+run.
+
+## Revised helper handoff and result contract
+
+At the time of the fresh-boot run, the installed app APK was pulled read-only.
+Its SHA-256 matches the debug APK above:
+`E07DD467A4A5E8487C566E8AD2CF511DFFE521C01394F397AEC118C1A5D632E0`.
+The embedded `lib/arm64-v8a/libdfroot.so` contains the exact 13,952-byte
+module whose SHA-256 is
+`CB9B6D472BD89AD120FC4884CBEE41308787B89769DC45B172ADD9378A9D5117`.
+
+This module revision implements the native loader's handoff contract:
+`package_name` is a validated module parameter; the helper copies and
+chmods the staged `ksud`, invokes `late-load --package-name`, records
+DEFEX-probe results in `dfroot-ksud.log`, and writes `/dev/dfm0` on a
+successful return or `/dev/dfm1` on an error. It also creates
+`dfroot-ksud-started` immediately before those steps. The build script checks
+that the expected diagnostic and handoff strings are present. This corrects
+the source/artifact mismatch noted for the earlier 9,272-byte build, but the
+current live attempt still did not observe the new marker, log, or result
+markers. The handoff is therefore implemented in the artifact, not proven
+to execute on this phone.
+
+RMG Next's verdict logic now treats only code 0 (the positive `/dev/dfm0`
+marker) as “chain reached the daemon.” Code 2 is explicitly the five-second
+handoff timeout, and the 20:37 run was correctly recorded as failed. The
+updated `UniversalVerdictTest.kt` was not run; the debug APK build and the
+on-device behavior were checked.
+
+The target kernel log identified the module-init failure, and the corrected
+APK is now installed. The next authorized phone attempt should confirm the
+new “resolved sprint_symbol CFI jump table” log line, then check whether the
+DEFEX kprobe and first helper marker are reached. KernelSU source references
+for the separate manager
+handshake remain [`ksucalls.rs`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/userspace/ksud/src/ksucalls.rs#L32-L45)
 and [`setuid_hook.c`](https://github.com/tiann/KernelSU/blob/b0bc817b4e966aa6aa830834eaf6ef765d821d40/kernel/hook/setuid_hook.c#L25-L46).
-
-## Installed APK to helper-module handoff audit
-
-After the run, the installed `dev.rushiranpise.rmgnext` `base.apk` was pulled
-read-only and inspected. Its SHA-256 is
-`de13271fc8024c2ab41034f2b2c8c321f414baff6ae1cd28f50be8b437f5d7f4`, matching
-the debug APK recorded above. The APK's `lib/arm64-v8a/libdfroot.so` contains
-the exact 9,272-byte target module, SHA-256
-`64196f0976ae7c8b7f9fe40abdbb6b237b79649ebb6ff1c65bc8a635fbfe01e1`.
-This verifies which native module was in the build used for the diagnostic.
-
-The native shellcode passes `package_name=<manager>` to `/vendor/bin/insmod`
-and the monitor waits for `/dev/dfm0` (success) or `/dev/dfm1` (daemon error).
-The embedded module does not declare a `package_name` parameter and has no
-`ksud`, `late-load`, or `dfm0`/`dfm1` implementation. Its source only attempts
-to locate `selinux_state`, clear the enforcing byte, log
-“Successfully set selinux permissive,” and return `-E2BIG` from init. The
-module therefore does not implement the KernelSU daemon handoff or the result
-protocol expected by this native loader.
-
-The upstream Linux 5.4 module loader treats an unknown module argument as a
-warning and continues to module initialization; `package_name` being unknown
-does not by itself explain a rejected insertion. If the Samsung kernel keeps
-this behavior, the helper's init can still run, but it has no code to start
-`ksud` or create the markers, so the native monitor will time out. This is a
-source-level integration mismatch, not proof that the DirtyFrag page-cache
-trigger itself succeeded. The available run did not capture kernel logs that
-would prove whether `dirtyfrag_init()` executed.
 
 Evidence: [shellcode parameter and `insmod` call](../app/src/main/cpp/dfroot/libcxx.S),
 [marker monitor](../app/src/main/cpp/dfroot/exp.c), and
-[target helper source](../dirtyfrag-lkm/dirtyfrag.c). The upstream 5.4
-behavior is visible in [`unknown_module_param_cb()` and the `parse_args()`
-call](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3528-L3544)
-and its following loader path through `do_init_module()`
+[target helper source](../dirtyfrag-lkm/dirtyfrag.c). The upstream Linux 5.4
+module-loader behavior for unknown parameters is visible in
+[`unknown_module_param_cb()` and `parse_args()`](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3528-L3544)
+and the following `do_init_module()` path
 ([source](https://github.com/torvalds/linux/blob/v5.4/kernel/module.c#L3659-L3687)).
-
-The next code change should make the helper and native loader agree on one
-handoff contract, then verify the revised APK offline for the parameter,
-daemon invocation, and marker behavior before another on-device run. The
-current APK should not be used for another attempt; the separate Manager
-seccomp issue becomes relevant only after this handoff is corrected.

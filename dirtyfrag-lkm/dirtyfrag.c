@@ -21,6 +21,7 @@ module_param_string(package_name, package_name, sizeof(package_name), 0);
 #define DAEMON_PATH "/data/user_de/0/dev.rushiranpise.rmgnext/ksud"
 #define DAEMON_STAGE "/data/local/tmp/.ksud-stage"
 #define DAEMON_LOG "/data/local/tmp/dfroot-ksud.log"
+#define HANDOFF_STARTED "/data/local/tmp/dfroot-ksud-started"
 
 extern int sprint_symbol(char *buffer, unsigned long address);
 
@@ -66,6 +67,53 @@ static unsigned long get_sprint_symbol_address(void)
 	asm volatile("adrp %0, sprint_symbol; add %0, %0, :lo12:sprint_symbol"
 		     : "=&r"(address));
 	return address;
+}
+
+/*
+ * With Clang CFI, the kernel's exported function address can name a four-byte
+ * CFI jump-table entry rather than the function body. Follow only an AArch64
+ * unconditional branch and verify its destination with sprint_symbol().
+ */
+static unsigned long sprint_symbol_body_address(void)
+{
+	char symbol[256];
+	unsigned long entry = get_sprint_symbol_address();
+	unsigned long target;
+	u32 instruction;
+	s64 imm26;
+
+	memset(symbol, 0, sizeof(symbol));
+	sprint_symbol(symbol, entry);
+	if (name_is(symbol, "sprint_symbol"))
+		return entry;
+	if (!name_is(symbol, "sprint_symbol.cfi_jt")) {
+		pr_err("dirtyfrag: sprint_symbol anchor check failed (%s)\n", symbol);
+		return 0;
+	}
+
+	instruction = READ_ONCE(*(u32 *)entry);
+	if ((instruction & 0xfc000000U) != 0x14000000U) {
+		pr_err("dirtyfrag: unexpected sprint_symbol CFI thunk instruction %08x\n",
+		       instruction);
+		return 0;
+	}
+
+	imm26 = instruction & 0x03ffffffU;
+	if (imm26 & (1LL << 25))
+		imm26 -= 1LL << 26;
+	target = entry + (unsigned long)(imm26 * 4);
+
+	memset(symbol, 0, sizeof(symbol));
+	sprint_symbol(symbol, target);
+	if (!name_is(symbol, "sprint_symbol")) {
+		pr_err("dirtyfrag: sprint_symbol CFI target check failed (%s)\n",
+		       symbol);
+		return 0;
+	}
+
+	pr_info("dirtyfrag: resolved sprint_symbol CFI jump table %px -> %px\n",
+		(void *)entry, (void *)target);
+	return target;
 }
 
 static unsigned long scan_one_dir(unsigned long start, int dir)
@@ -124,15 +172,14 @@ static struct kprobe kp_dc_path = {
 
 static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 {
-	char symbol[256];
-	char command[512];
+	char command[1024];
 	char *argv[] = { "/system/bin/sh", "-c", command, NULL };
 	static char *envp[] = {
 		"HOME=/",
 		"PATH=/sbin:/vendor/bin:/system/bin:/system/xbin",
 		NULL,
 	};
-	unsigned long anchor = get_sprint_symbol_address();
+	unsigned long anchor;
 	unsigned long found = 0;
 	unsigned long selinux_state;
 	unsigned long setup_addr;
@@ -144,13 +191,10 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 	int probe_dc_path;
 	int ret;
 
-	/* Self-check the direct CFI-safe anchor before scanning adjacent kernel text. */
-	memset(symbol, 0, sizeof(symbol));
-	sprint_symbol(symbol, anchor);
-	if (!name_is(symbol, "sprint_symbol")) {
-		pr_err("dirtyfrag: sprint_symbol anchor check failed (%s)\n", symbol);
+	/* Resolve and validate the exported symbol's CFI jump-table entry if present. */
+	anchor = sprint_symbol_body_address();
+	if (!anchor)
 		return -ENODEV;
-	}
 
 	/* Find kallsyms_lookup_name from the exported sprint_symbol anchor. */
 	found = scan_one_dir(anchor, -1);
@@ -182,22 +226,53 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 	}
 	umh_setup = (usermodehelper_setup_t)setup_addr;
 	umh_exec = (usermodehelper_exec_t)exec_addr;
+	probe_user_exec = register_kprobe(&kp_user_exec);
+	probe_dc_path = register_kprobe(&kp_dc_path);
+	if (probe_user_exec)
+		pr_warn("dirtyfrag: DEFEX exec probe registration failed: %d\n", probe_user_exec);
+	if (probe_dc_path)
+		pr_warn("dirtyfrag: DEFEX path probe registration failed: %d\n", probe_dc_path);
 
-	/* Keep the daemon available if late-load fails before consuming its stage copy. */
+	/*
+	 * Record entry into the root helper before touching the daemon. The native
+	 * loader's 5-second timeout otherwise looks identical when module init never
+	 * starts and when late-load is still running. Keep the daemon available if
+	 * late-load fails before consuming its stage copy.
+	 */
 	ret = snprintf(command, sizeof(command),
-		       "/system/bin/cp %s %s && /system/bin/chmod 0755 %s"
-		       " && %s late-load --package-name %s > %s 2>&1"
-		       " && /system/bin/touch /dev/dfm0 || /system/bin/touch /dev/dfm1",
+		       "exec >> %s 2>&1; "
+		       "/system/bin/rm -f %s; "
+		       "echo 'dirtyfrag: handoff shell started'; "
+		       "/system/bin/touch %s || { echo 'dirtyfrag: cannot create start marker'; /system/bin/touch /dev/dfm1; exit 10; }; "
+		       "echo 'DEFEX probe results: exec=%d path=%d'; "
+		       "/system/bin/cp %s %s || { echo 'dirtyfrag: daemon copy failed'; /system/bin/touch /dev/dfm1; exit 11; }; "
+		       "/system/bin/chmod 0755 %s || { echo 'dirtyfrag: chmod failed'; /system/bin/touch /dev/dfm1; exit 12; }; "
+		       "echo 'dirtyfrag: invoking ksud late-load'; "
+		       "%s late-load --package-name %s; "
+		       "status=$?; echo \"dirtyfrag: late-load exited with status $status\"; "
+		       "if [ \"$status\" -eq 0 ]; then /system/bin/touch /dev/dfm0; "
+		       "else /system/bin/touch /dev/dfm1; fi; "
+		       "exit \"$status\"",
+		       DAEMON_LOG, HANDOFF_STARTED, HANDOFF_STARTED,
+		       probe_user_exec, probe_dc_path,
 		       DAEMON_PATH, DAEMON_STAGE, DAEMON_STAGE,
-		       DAEMON_PATH, package_name, DAEMON_LOG);
+		       DAEMON_PATH, package_name);
 	if (ret < 0 || ret >= sizeof(command)) {
 		pr_err("dirtyfrag: late-load command did not fit\n");
+		if (kp_user_exec.addr)
+			unregister_kprobe(&kp_user_exec);
+		if (kp_dc_path.addr)
+			unregister_kprobe(&kp_dc_path);
 		return -E2BIG;
 	}
 
 	info = umh_setup("/system/bin/sh", argv, envp, GFP_KERNEL, NULL, NULL, NULL);
 	if (!info) {
 		pr_err("dirtyfrag: usermodehelper_setup returned NULL\n");
+		if (kp_user_exec.addr)
+			unregister_kprobe(&kp_user_exec);
+		if (kp_dc_path.addr)
+			unregister_kprobe(&kp_dc_path);
 		return -ENOMEM;
 	}
 	info->path = "/system/bin/sh";
@@ -205,13 +280,6 @@ static int __init __attribute__((no_sanitize("cfi"))) dirtyfrag_init(void)
 	/* Change the target's SELinux state only after all handoff prerequisites are ready. */
 	*(volatile unsigned char *)(selinux_state + SELINUX_ENFORCING_OFFSET) = 0;
 	pr_info("dirtyfrag: SELinux enforcing cleared\n");
-
-	probe_user_exec = register_kprobe(&kp_user_exec);
-	probe_dc_path = register_kprobe(&kp_dc_path);
-	if (probe_user_exec)
-		pr_warn("dirtyfrag: DEFEX exec probe registration failed: %d\n", probe_user_exec);
-	if (probe_dc_path)
-		pr_warn("dirtyfrag: DEFEX path probe registration failed: %d\n", probe_dc_path);
 
 	pr_info("dirtyfrag: staging daemon and invoking late-load for %s\n", package_name);
 	ret = umh_exec(info, UMH_WAIT_PROC);

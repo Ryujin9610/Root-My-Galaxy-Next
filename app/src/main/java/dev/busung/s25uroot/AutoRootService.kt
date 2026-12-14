@@ -275,6 +275,10 @@ class AutoRootService : Service() {
                 "Root on boot gave up after ${GATE_LIMIT_MILLIS / 1000} s without finishing",
             )
             finish(getString(R.string.autoroot_failed, getString(R.string.autoroot_timed_out)))
+        } catch (cancelled: CancellationException) {
+            // Stopping this foreground service cancels its own scope after `finish()` has posted the
+            // result. Preserve that result instead of turning normal teardown into a boot failure.
+            throw cancelled
         } catch (error: Throwable) {
             val detail = error.message ?: error.javaClass.simpleName
             AppLog.error(AppLogTags.BOOT, "Root on boot failed: $detail", error)
@@ -628,6 +632,10 @@ class AutoRootService : Service() {
                 "Universal retry gave up after ${GATE_LIMIT_MILLIS / 1000} s without finishing",
             )
             finish(getString(R.string.autoroot_failed, getString(R.string.autoroot_timed_out)))
+        } catch (cancelled: CancellationException) {
+            // `finish()` stops this service, which cancels the gate's scope. That is normal completion
+            // after its result notification was posted, not a failed retry.
+            throw cancelled
         } catch (error: Throwable) {
             val detail = error.message ?: error.javaClass.simpleName
             AppLog.error(AppLogTags.BOOT, "Universal retry failed: $detail", error)

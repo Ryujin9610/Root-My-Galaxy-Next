@@ -224,12 +224,11 @@ internal object UniversalRootRun {
     /**
      * Whether the chain's own account says it got as far as starting the daemon.
      *
-     * `0` is "the patches applied and the daemon started"; `2` is "the daemon was started and I stopped waiting
-     * for it", which is the shape *every* run has here - successful ones included - because this daemon becomes
-     * the KernelSU service instead of returning. `1` and `3` are the failures: the daemon exited with an error,
-     * and the patches did not land.
+     * The native chain returns `0` only after it sees `/dev/dfm0`, its positive handoff marker. `1` is the
+     * daemon-error marker, `3` means patching failed, and `2` is the 5-second wait expiring without either
+     * marker. That timeout does not establish that module init or `ksud` started.
      */
-    internal fun chainReachedTheDaemon(code: Int): Boolean = code == 0 || code == 2
+    internal fun chainReachedTheDaemon(code: Int): Boolean = code == 0
 
     /**
      * [read], repeated until the phone shows something or [windowMillis] has run out.
@@ -287,7 +286,7 @@ internal object UniversalRootRun {
     internal fun describe(code: Int): String = when (code) {
         0 -> "the chain finished: the patches applied and the daemon started"
         1 -> "the daemon exited with an error"
-        2 -> "the chain stopped waiting for the daemon to exit, so it cannot say - the phone decides"
+        2 -> "the 5-second handoff wait expired without a daemon marker; module and daemon startup are unconfirmed"
         3 -> "the patches did not land"
         else -> "unexpected result code $code"
     }
@@ -314,7 +313,7 @@ internal object UniversalRootRun {
             Reading.Failed -> "checked the phone: the chain's own marker says its command failed"
             Reading.Nothing ->
                 "checked the phone: nothing readable confirms root - no $SU_PATH, and an app cannot read " +
-                    "the kernel. Read the steps above before believing this failed."
+                    "the kernel."
         }
     }
 

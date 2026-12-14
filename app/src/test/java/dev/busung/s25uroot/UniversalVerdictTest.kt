@@ -10,26 +10,23 @@ import org.junit.Test
  *
  * This flow is the one with no shell of its own, and on this device that means no reading at all: the kernel's
  * module list is denied to app domains, `/system/bin/su` is not visible to an app even with root live, and the
- * chain's own markers never arrive because the daemon it starts becomes the KernelSU service instead of
- * returning. Waiting therefore cannot help - it reported rooted phones as failures once per run - so the chain's
- * own steps are the verdict, and this file is where that rule is decided rather than on a phone.
+ * chain's own markers may not arrive because the daemon it starts becomes the KernelSU service instead of
+ * returning. A timeout without either handoff marker is not evidence that the daemon started, so only a positive
+ * marker can support an unverified verdict when this app has no shell.
  *
  * The exception is the case with a shell: then the app *can* look, and silence means the run really did fail.
  */
 class UniversalVerdictTest {
 
     @Test
-    fun `with no shell, a chain whose steps landed is a root`() {
-        // 2 is "the daemon was started and I stopped waiting for it" - the shape every run has here, including
-        // the ones that rooted the phone.
+    fun `with no shell, an unmarked timeout is not a root`() {
         assertEquals(
-            "a chain that patched both files and started the daemon is reported as a failure again, which is " +
-                "the bug this rule exists for",
-            UniversalRootRun.Verdict.RootedUnverified,
+            "a timeout without the daemon marker was treated as proof the handoff happened",
+            UniversalRootRun.Verdict.Failed,
             UniversalRootRun.verdict(code = 2, reading = UniversalRootRun.Reading.Nothing, canRead = false),
         )
         assertEquals(
-            "0 - the patches applied and the daemon started - is not accepted as a root",
+            "a positive handoff marker without a shell should remain explicitly unverified",
             UniversalRootRun.Verdict.RootedUnverified,
             UniversalRootRun.verdict(code = 0, reading = UniversalRootRun.Reading.Nothing, canRead = false),
         )
@@ -135,8 +132,8 @@ class UniversalVerdictTest {
             UniversalRootRun.chainReachedTheDaemon(1) || UniversalRootRun.chainReachedTheDaemon(3),
         )
         assertTrue(
-            "the two codes that mean the daemon was reached are no longer accepted",
-            UniversalRootRun.chainReachedTheDaemon(0) && UniversalRootRun.chainReachedTheDaemon(2),
+            "the timeout code was accepted as reaching the daemon",
+            UniversalRootRun.chainReachedTheDaemon(0) && !UniversalRootRun.chainReachedTheDaemon(2),
         )
     }
 
